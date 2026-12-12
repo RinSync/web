@@ -18,6 +18,33 @@ export class Client {
  async login(username:string,password:string){const r=await this.request<{token:string;user_id:string}>("login",{username,password});this.token=r.token;return r.user_id}
  async logout(){try{await this.request("logout",{})}finally{this.token=""}}
  clear(){this.token=""}
+ async watch(channel:string,signal:AbortSignal,onChange:()=>void,onStatus:(online:boolean)=>void){
+  if(!this.token)throw new APIError(401,"unauthorized");
+  const response=await fetch("/api/v1/events?channel_id="+encodeURIComponent(channel),{headers:{Authorization:"Bearer "+this.token,Accept:"text/event-stream"},signal,redirect:"error",cache:"no-store",credentials:"omit"});
+  if(!response.ok)throw new APIError(response.status,"stream unavailable");
+  if(!response.body||!response.headers.get("Content-Type")?.startsWith("text/event-stream"))throw new Error("invalid event stream");
+  const reader=response.body.getReader();
+  const decoder=new TextDecoder();
+  let pending="";
+  try{
+   for(;;){
+    const {done,value}=await reader.read();
+    if(done)break;
+    pending+=decoder.decode(value,{stream:true});
+    if(pending.length>65536)throw new Error("event frame too large");
+    let boundary:number;
+    while((boundary=pending.indexOf("\n\n"))>=0){
+     const frame=pending.slice(0,boundary);
+     pending=pending.slice(boundary+2);
+     if(!frame.startsWith("data: "))continue;
+     const event=JSON.parse(frame.slice(6));
+     if(event.type==="ready"){onStatus(true);onChange()}
+     else if(event.type==="changed")onChange();
+     else if(event.type==="heartbeat")onChange();
+    }
+   }
+  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();onStatus(false)}
+ }
  communities(){return this.request<Community[]>("communities")}
  channels(id:string){return this.request<Channel[]>("channels?community_id="+encodeURIComponent(id))}
  messages(id:string){return this.request<Message[]>("messages?channel_id="+encodeURIComponent(id))}

@@ -1,4 +1,4 @@
-import { createSignal, createResource, Show, For, onCleanup } from "solid-js";
+import { createSignal, createResource, createEffect, Show, For, onCleanup } from "solid-js";
 import { render } from "solid-js/web";
 import { Client } from "./api/client";
 import "./style.css";
@@ -28,8 +28,24 @@ function App(){
  }
  function selectCommunity(id:string){setChannel("");setIssued("");setCommunity(id)}
  function reset(){api.clear();setUser("");setCommunity("");setChannel("");setDraft("");setIssued("");setInvite("")}
- const timer=window.setInterval(()=>{if(user()&&channel()&&!messages.loading)void refreshMessages()},5000);
- onCleanup(()=>window.clearInterval(timer));
+ const [connected,setConnected]=createSignal(false);
+ createEffect(()=>{
+  const actor=user(),ch=channel();
+  setConnected(false);
+  if(!actor||!ch)return;
+  const controller=new AbortController();
+  let retry:number|undefined;
+  let delay=1000;
+  const refresh=()=>{if(!controller.signal.aborted&&channel()===ch)void Promise.resolve(refreshMessages()).catch(()=>{})};
+  async function connect(){
+   try{
+    await api.watch(ch,controller.signal,refresh,online=>{if(!controller.signal.aborted){setConnected(online);if(online)delay=1000}});
+   }catch{if(!controller.signal.aborted)setConnected(false)}
+   if(!controller.signal.aborted){retry=window.setTimeout(()=>void connect(),delay);delay=Math.min(delay*2,15000)}
+  }
+  void connect();
+  onCleanup(()=>{controller.abort();if(retry!==undefined)window.clearTimeout(retry)});
+ });
  return <main>
  <header><strong>RinSync</strong><Show when={user()}><button disabled={busy()} onClick={()=>run(async()=>{try{await api.logout()}finally{reset()}})}>ログアウト</button></Show></header>
  <Show when={error()}><p role="alert" class="error">{error()}</p></Show>
@@ -47,7 +63,7 @@ function App(){
  <form onSubmit={e=>{e.preventDefault();const id=community();void run(async()=>{const c=await api.createChannel(id,channelName());setChannelName("");if(community()===id){await refreshChannels();setChannel(c.id)}})}}><input required placeholder="チャンネル名" value={channelName()} onInput={e=>setChannelName(e.currentTarget.value)}/><button disabled={busy()}>作成</button></form>
  <button disabled={busy()} onClick={()=>{const id=community();void run(async()=>{const r=await api.invite(id);if(community()===id)setIssued(r.token)})}}>招待作成</button><Show when={issued()}><input readonly value={issued()} aria-label="招待トークン"/></Show>
  </Show></aside>
- <section class="chat"><Show when={channel()} fallback={<p>チャンネルを選択してください。</p>}><h2>メッセージ</h2><Show when={messages.error}><p role="alert">履歴の取得に失敗しました。</p></Show><div class="messages"><For each={[...(messages.latest??[])].reverse()}>{m=><article><small>{m.author} · {new Date(m.created_at).toLocaleString()}</small><p>{m.body}</p></article>}</For></div>
+ <section class="chat"><Show when={channel()} fallback={<p>チャンネルを選択してください。</p>}><h2>メッセージ <small>{connected()?"接続中":"再接続中"}</small></h2><Show when={messages.error}><p role="alert">履歴の取得に失敗しました。</p></Show><div class="messages"><For each={[...(messages.latest??[])].reverse()}>{m=><article><small>{m.author} · {new Date(m.created_at).toLocaleString()}</small><p>{m.body}</p></article>}</For></div>
  <form onSubmit={e=>{e.preventDefault();const c=community(),ch=channel(),body=draft();void run(async()=>{await api.send(c,ch,body);if(channel()===ch){setDraft("");await refreshMessages()}})}}><textarea required placeholder="メッセージを入力" value={draft()} onInput={e=>setDraft(e.currentTarget.value)}/><button disabled={busy()}>送信</button></form></Show></section>
  </div></Show></main>
 }
